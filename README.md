@@ -38,6 +38,8 @@ Needs Android 9 or newer. Do all of this on the phone:
 
 Android may warn that the app or its developer is unknown, because DailyCheck is not on the Play Store.
 
+To update, download the new version and open it. Your lists, history and settings stay.
+
 ## If reminders don't arrive
 
 1. Open the app. If something on the phone blocks reminders, the Today tab says so and has a **Fix** button.
@@ -71,9 +73,6 @@ What to know before you trust the app with your lists, and why it matters.
   [release page](https://github.com/MiguelMarcal/dailycheck-voss/releases/latest).
 - **Turn your phone's protections back on afterwards.** Auto Blocker and the "Install unknown apps" setting stop harmful
   websites and apps from getting other apps onto your phone. DailyCheck doesn't need them off once it is installed.
-- **The download is a debug build.** A computer you have allowed to debug your phone over USB can read the app's data,
-  even with the app lock on. Keep **USB debugging** off when you aren't using it, and never allow a computer you don't
-  trust.
 - **An AI wrote the code, and no security expert has audited it.** There may be mistakes nobody has noticed. Think twice
   before you put very sensitive things in your lists.
 - **No automatic updates.** The app only changes when you install a new version, so security fixes don't arrive by

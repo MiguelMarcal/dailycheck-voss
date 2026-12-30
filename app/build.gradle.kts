@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// The signing key is kept outside the repo, in ~/.gradle/gradle.properties.
+val keystore = providers.gradleProperty("dailycheckKeystore").orNull
+
 android {
     namespace = "app.dailycheck"
     compileSdk = 36
@@ -12,15 +15,25 @@ android {
         applicationId = "app.dailycheck.voss"
         minSdk = 28
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
     }
 
     testOptions.unitTests.isIncludeAndroidResources = true
 
+    if (keystore != null) {
+        signingConfigs.create("release") {
+            storeFile = file(keystore)
+            storePassword = providers.gradleProperty("dailycheckKeystorePassword").get()
+            keyAlias = "dailycheck"
+            keyPassword = storePassword
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
     }
     compileOptions {
