@@ -68,13 +68,14 @@ import app.dailycheck.ALL_DAYS
 import app.dailycheck.AppData
 import app.dailycheck.Category
 import app.dailycheck.Item
+import app.dailycheck.ReminderProblem
 import app.dailycheck.Repo
 import app.dailycheck.newId
 import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TodayScreen(data: AppData, today: LocalDate) {
+fun TodayScreen(data: AppData, today: LocalDate, problems: List<ReminderProblem>) {
     var editMode by rememberSaveable { mutableStateOf(false) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var editingItem by remember { mutableStateOf<Item?>(null) }
@@ -112,13 +113,14 @@ fun TodayScreen(data: AppData, today: LocalDate) {
             if (editMode && category != null) {
                 ExtendedFloatingActionButton(
                     onClick = { editingItem = Item(newId(), category.id, "") },
-                    icon = { Icon(Icons.Default.Add, null) },
+                    icon = { Icon(Icons.Default.Add, "Add item") },
                     text = { Text("Add item") },
                 )
             }
         },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
+            if (!editMode) ReminderProblemBanner(problems, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             if (categories.isNotEmpty()) {
                 ScrollableTabRow(selectedTabIndex = selectedIndex, edgePadding = 8.dp) {
                     categories.forEachIndexed { index, c ->
@@ -466,7 +468,10 @@ private fun ItemDialog(
             TextButton(
                 enabled = name.isNotBlank() && days.isNotEmpty(),
                 onClick = {
-                    onSave(item.copy(name = name.trim(), categoryId = categoryId, days = days, reminderMinutes = reminder))
+                    onSave(
+                        item.withDays(days, LocalDate.now())
+                            .copy(name = name.trim(), categoryId = categoryId, reminderMinutes = reminder)
+                    )
                 },
             ) { Text("Save") }
         },

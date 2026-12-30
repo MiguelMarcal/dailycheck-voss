@@ -20,8 +20,23 @@ data class Item(
     val days: Set<Int> = ALL_DAYS,
     /** Minutes after midnight, or null for no reminder. */
     val reminderMinutes: Int? = null,
+    /** First day the item counts in the history. */
+    val createdOn: LocalDate = LocalDate.now(),
+    /** What [days] used to be, by the last day it applied, so that changing the days doesn't rewrite the history. */
+    val pastDays: Map<LocalDate, Set<Int>> = emptyMap(),
 ) {
-    fun isScheduledOn(date: LocalDate) = date.dayOfWeek.value in days
+    fun isScheduledOn(date: LocalDate): Boolean {
+        val lastDay = pastDays.keys.filter { !it.isBefore(date) }.minOrNull()
+        return date.dayOfWeek.value in (pastDays[lastDay] ?: days)
+    }
+
+    /** Changes the days from [today] on; earlier days keep the schedule they had. */
+    fun withDays(newDays: Set<Int>, today: LocalDate): Item {
+        if (newDays == days) return this
+        val yesterday = today.minusDays(1)
+        val keepOld = createdOn.isBefore(today) && yesterday !in pastDays
+        return copy(days = newDays, pastDays = if (keepOld) pastDays + (yesterday to days) else pastDays)
+    }
 }
 
 data class AppSettings(
@@ -43,11 +58,14 @@ data class AppData(
 
     fun itemsIn(categoryId: String) = items.filter { it.categoryId == categoryId }
 
-    /** Items that count for a day: scheduled that weekday, plus anything ticked off that day. */
+    /** Items that count for a day: the ones that existed and were scheduled, plus anything ticked off that day. */
     fun itemsOn(date: LocalDate): List<Item> {
         val ticked = done[date.toString()].orEmpty()
-        return items.filter { it.isScheduledOn(date) || it.id in ticked }
+        return items.filter { it.id in ticked || (it.isScheduledOn(date) && !date.isBefore(it.createdOn)) }
     }
+
+    /** What's left to do on a day. */
+    fun leftOn(date: LocalDate) = items.filter { it.isScheduledOn(date) && !isDone(it.id, date) }
 
     fun toJson(): String = JSONObject().apply {
         put("version", 1)
@@ -63,6 +81,10 @@ data class AppData(
                     put("name", item.name)
                     put("days", JSONArray(item.days.sorted()))
                     item.reminderMinutes?.let { put("reminder", it) }
+                    put("createdOn", item.createdOn.toString())
+                    put("pastDays", JSONObject().apply {
+                        item.pastDays.forEach { (lastDay, days) -> put(lastDay.toString(), JSONArray(days.sorted())) }
+                    })
                 })
             }
         })
@@ -78,17 +100,22 @@ data class AppData(
     companion object {
         fun fromJson(text: String): AppData {
             val o = JSONObject(text)
+            val createdOn = LocalDate.parse(o.getString("createdOn"))
             val categories = o.getJSONArray("categories").objects().map {
                 Category(it.getString("id"), it.getString("name"))
             }
             val items = o.getJSONArray("items").objects().map {
-                val days = it.getJSONArray("days")
+                // Data from version 1.0 has no item dates.
+                val pastDays = it.optJSONObject("pastDays") ?: JSONObject()
                 Item(
                     id = it.getString("id"),
                     categoryId = it.getString("categoryId"),
                     name = it.getString("name"),
-                    days = (0 until days.length()).map { i -> days.getInt(i) }.toSet(),
+                    days = it.getJSONArray("days").ints(),
                     reminderMinutes = if (it.has("reminder")) it.getInt("reminder") else null,
+                    createdOn = if (it.has("createdOn")) LocalDate.parse(it.getString("createdOn")) else createdOn,
+                    pastDays = pastDays.keys().asSequence()
+                        .associate { day -> LocalDate.parse(day) to pastDays.getJSONArray(day).ints() },
                 )
             }
             val doneJson = o.getJSONObject("done")
@@ -105,7 +132,7 @@ data class AppData(
                     lockEnabled = s.optBoolean("lock", true),
                     summaryMinutes = if (s.has("summary")) s.getInt("summary") else null,
                 ),
-                createdOn = LocalDate.parse(o.getString("createdOn")),
+                createdOn = createdOn,
             )
         }
 
@@ -124,5 +151,7 @@ data class AppData(
         }
 
         private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
+
+        private fun JSONArray.ints() = (0 until length()).map { getInt(it) }.toSet()
     }
 }

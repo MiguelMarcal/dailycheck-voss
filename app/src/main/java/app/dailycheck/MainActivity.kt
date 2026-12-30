@@ -1,6 +1,7 @@
 package app.dailycheck
 
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.setContent
@@ -18,14 +19,32 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dailycheck.ui.AppRoot
 import app.dailycheck.ui.DailyCheckTheme
 import app.dailycheck.ui.LockScreen
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /** Lives as long as the process: survives rotation, resets if Android kills the app. */
-private object LockState {
+object AppLock {
     var unlocked by mutableStateOf(false)
-    var backgroundSince = 0L
-}
+    private var backgroundSince: Long? = null
+    private var relockAfter = 30.seconds
 
-private const val RELOCK_AFTER_MS = 30_000L
+    /** Call before opening the file picker: locking while the user looks for a file would drop the one they pick. */
+    fun allowTimeToPickFile() {
+        relockAfter = 5.minutes
+    }
+
+    fun onBackground() {
+        backgroundSince = SystemClock.elapsedRealtime()
+    }
+
+    fun onForeground() {
+        val away = backgroundSince?.let { (SystemClock.elapsedRealtime() - it).milliseconds }
+        if (away != null && away > relockAfter) unlocked = false
+        backgroundSince = null
+        relockAfter = 30.seconds
+    }
+}
 
 class MainActivity : FragmentActivity() {
     private var authenticating = false
@@ -39,7 +58,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             DailyCheckTheme {
                 val data by Repo.data.collectAsStateWithLifecycle()
-                if (!data.settings.lockEnabled || LockState.unlocked) {
+                if (!data.settings.lockEnabled || AppLock.unlocked) {
                     AppRoot()
                 } else {
                     LockScreen(onUnlock = ::authenticate)
@@ -50,26 +69,23 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        val since = LockState.backgroundSince
-        if (since != 0L && System.currentTimeMillis() - since > RELOCK_AFTER_MS) LockState.unlocked = false
-        LockState.backgroundSince = 0L
-        if (Repo.data.value.settings.lockEnabled && !LockState.unlocked) authenticate()
+        Reminders.sync(this)
+        AppLock.onForeground()
+        if (Repo.data.value.settings.lockEnabled && !AppLock.unlocked) authenticate()
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations && !authenticating) {
-            LockState.backgroundSince = System.currentTimeMillis()
-        }
+        if (!isChangingConfigurations && !authenticating) AppLock.onBackground()
     }
 
     private fun authenticate() {
-        if (authenticating || LockState.unlocked) return
+        if (authenticating || AppLock.unlocked) return
         val allowed = BIOMETRIC_WEAK or DEVICE_CREDENTIAL
         if (BiometricManager.from(this).canAuthenticate(allowed) != BiometricManager.BIOMETRIC_SUCCESS) {
             // The phone has no screen lock at all, so there is nothing to verify against.
             Toast.makeText(this, "Set a screen lock on your phone to use the app lock", Toast.LENGTH_LONG).show()
-            LockState.unlocked = true
+            AppLock.unlocked = true
             return
         }
         authenticating = true
@@ -79,7 +95,7 @@ class MainActivity : FragmentActivity() {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     authenticating = false
-                    LockState.unlocked = true
+                    AppLock.unlocked = true
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -89,7 +105,7 @@ class MainActivity : FragmentActivity() {
         )
         prompt.authenticate(
             BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Unlock Daily Check")
+                .setTitle("Unlock DailyCheck")
                 .setSubtitle("Fingerprint, face or phone PIN")
                 .setAllowedAuthenticators(allowed)
                 .build()

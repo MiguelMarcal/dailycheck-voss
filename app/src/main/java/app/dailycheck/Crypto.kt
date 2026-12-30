@@ -21,9 +21,12 @@ object LocalCrypto {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val IV_SIZE = 12
 
-    private fun key(): SecretKey {
+    private fun existingKey(): SecretKey? {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        return (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+    }
+
+    private fun newKey(): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(
@@ -40,53 +43,57 @@ object LocalCrypto {
 
     fun encrypt(plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.init(Cipher.ENCRYPT_MODE, existingKey() ?: newKey())
         return cipher.iv + cipher.doFinal(plain)
     }
 
     fun decrypt(blob: ByteArray): ByteArray {
+        // Never make a new key here: it would replace the one that can read the data.
+        val key = existingKey() ?: error("The data key is missing")
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, blob, 0, IV_SIZE))
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob, 0, IV_SIZE))
         return cipher.doFinal(blob, IV_SIZE, blob.size - IV_SIZE)
     }
 }
 
 /** Password-protected backup files (PBKDF2-SHA256 + AES-256-GCM), restorable on any phone. */
 object BackupCrypto {
-    private val MAGIC = "DCB1".toByteArray()
-    private const val ITERATIONS = 150_000
+    private const val FORMAT = "DCB2"
+    private const val MAGIC_SIZE = 4
+
+    /** PBKDF2 rounds by file format. DCB1 files come from version 1.0. */
+    private val ITERATIONS = mapOf("DCB1" to 150_000, FORMAT to 600_000)
     private const val SALT_SIZE = 16
     private const val IV_SIZE = 12
 
-    class WrongPasswordException : Exception("Wrong password or not a Daily Check backup")
+    class WrongPasswordException : Exception("Wrong password or not a DailyCheck backup")
 
     fun encrypt(plain: ByteArray, password: String): ByteArray {
         val random = SecureRandom()
         val salt = ByteArray(SALT_SIZE).also(random::nextBytes)
         val iv = ByteArray(IV_SIZE).also(random::nextBytes)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, derive(password, salt), GCMParameterSpec(128, iv))
-        return MAGIC + salt + iv + cipher.doFinal(plain)
+        cipher.init(Cipher.ENCRYPT_MODE, derive(password, salt, ITERATIONS.getValue(FORMAT)), GCMParameterSpec(128, iv))
+        return FORMAT.toByteArray() + salt + iv + cipher.doFinal(plain)
     }
 
     fun decrypt(blob: ByteArray, password: String): ByteArray {
-        val header = MAGIC.size + SALT_SIZE + IV_SIZE
-        if (blob.size <= header || !blob.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) {
-            throw WrongPasswordException()
-        }
-        val salt = blob.copyOfRange(MAGIC.size, MAGIC.size + SALT_SIZE)
-        val iv = blob.copyOfRange(MAGIC.size + SALT_SIZE, header)
+        val header = MAGIC_SIZE + SALT_SIZE + IV_SIZE
+        if (blob.size <= header) throw WrongPasswordException()
+        val iterations = ITERATIONS[blob.decodeToString(0, MAGIC_SIZE)] ?: throw WrongPasswordException()
+        val salt = blob.copyOfRange(MAGIC_SIZE, MAGIC_SIZE + SALT_SIZE)
+        val iv = blob.copyOfRange(MAGIC_SIZE + SALT_SIZE, header)
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, derive(password, salt), GCMParameterSpec(128, iv))
+            cipher.init(Cipher.DECRYPT_MODE, derive(password, salt, iterations), GCMParameterSpec(128, iv))
             cipher.doFinal(blob, header, blob.size - header)
         } catch (e: javax.crypto.AEADBadTagException) {
             throw WrongPasswordException()
         }
     }
 
-    private fun derive(password: String, salt: ByteArray): SecretKey {
-        val spec = PBEKeySpec(password.toCharArray(), salt, ITERATIONS, 256)
+    private fun derive(password: String, salt: ByteArray, iterations: Int): SecretKey {
+        val spec = PBEKeySpec(password.toCharArray(), salt, iterations, 256)
         val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
         spec.clearPassword()
         return SecretKeySpec(bytes, "AES")

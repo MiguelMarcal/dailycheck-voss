@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.dailycheck.ALL_DAYS
 import app.dailycheck.Item
 import app.dailycheck.WEEKDAYS
@@ -88,10 +89,15 @@ fun scheduleText(item: Item): String =
 
 val dayTitleFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE, d MMMM")
 
-/** Today's date, refreshed so the checklist rolls over at midnight while the app is open. */
+/** Today's date, refreshed on return to the app and at midnight while it is open. */
 @Composable
 fun rememberToday(): LocalDate {
     var today by remember { mutableStateOf(LocalDate.now()) }
+    // The timer below stands still while the phone sleeps, so without this the app could open on yesterday's list.
+    LifecycleResumeEffect(Unit) {
+        today = LocalDate.now()
+        onPauseOrDispose { }
+    }
     LaunchedEffect(Unit) {
         while (true) {
             today = LocalDate.now()
@@ -113,7 +119,7 @@ fun LockScreen(onUnlock: () -> Unit) {
         ) {
             Icon(Icons.Default.Lock, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
             Text(
-                "Daily Check is locked",
+                "DailyCheck is locked",
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(top = 16.dp, bottom = 24.dp),
             )

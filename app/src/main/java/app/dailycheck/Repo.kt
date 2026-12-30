@@ -5,6 +5,7 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
+import java.io.FileOutputStream
 import java.time.LocalDate
 
 /** Single source of truth. Every change is written to the encrypted file right away. */
@@ -17,6 +18,12 @@ object Repo {
     @Volatile
     private var ready = false
 
+    /** The saved lists couldn't be read, so the app started over. Stays true until the user has been told. */
+    var startedOver: Boolean
+        get() = uiPrefs.getBoolean("startedOver", false)
+        set(value) = uiPrefs.edit().putBoolean("startedOver", value).apply()
+    private val uiPrefs get() = appContext.getSharedPreferences("ui", Context.MODE_PRIVATE)
+
     @Synchronized
     fun init(context: Context) {
         if (ready) return
@@ -28,19 +35,27 @@ object Repo {
 
     private fun load(): AppData {
         if (!file.exists()) return AppData.starter().also(::write)
-        return try {
-            AppData.fromJson(LocalCrypto.decrypt(file.readBytes()).decodeToString())
-        } catch (e: Exception) {
-            // Never silently destroy data: keep the unreadable file aside and start fresh.
-            Log.e("DailyCheck", "Could not read data file", e)
-            file.renameTo(File(file.path + ".unreadable-" + System.currentTimeMillis()))
-            AppData.starter().also(::write)
+        repeat(3) {
+            try {
+                return AppData.fromJson(LocalCrypto.decrypt(file.readBytes()).decodeToString())
+            } catch (e: Exception) {
+                // The keystore can fail for a moment, so try again before giving up.
+                Log.e("DailyCheck", "Could not read data file", e)
+                Thread.sleep(200)
+            }
         }
+        // Never silently destroy data: keep the unreadable file aside, start fresh and say so.
+        file.renameTo(File(file.path + ".unreadable-" + System.currentTimeMillis()))
+        startedOver = true
+        return AppData.starter().also(::write)
     }
 
     private fun write(data: AppData) {
         val tmp = File(file.path + ".tmp")
-        tmp.writeBytes(LocalCrypto.encrypt(data.toJson().encodeToByteArray()))
+        FileOutputStream(tmp).use {
+            it.write(LocalCrypto.encrypt(data.toJson().encodeToByteArray()))
+            it.fd.sync() // otherwise a power cut can leave an empty file behind
+        }
         if (!tmp.renameTo(file)) {
             file.delete()
             tmp.renameTo(file)
@@ -54,7 +69,7 @@ object Repo {
         if (new == old) return
         write(new)
         state.value = new
-        Reminders.rescheduleAll(appContext, new)
+        Reminders.sync(appContext, new, before = old)
     }
 
     // --- Checklist ---
@@ -66,7 +81,10 @@ object Repo {
             val next = if (done) current + itemId else current - itemId
             d.copy(done = if (next.isEmpty()) d.done - key else d.done + (key to next))
         }
-        if (done && date == LocalDate.now()) Reminders.cancelNotification(appContext, itemId)
+        if (done && date == LocalDate.now()) {
+            Reminders.cancelNotification(appContext, itemId)
+            if (state.value.leftOn(date).isEmpty()) Reminders.cancelNotification(appContext, Reminders.SUMMARY)
+        }
     }
 
     // --- Categories ---
@@ -82,10 +100,8 @@ object Repo {
     }
 
     fun deleteCategory(id: String) = update { d ->
-        d.copy(
-            categories = d.categories.filterNot { it.id == id },
-            items = d.items.filterNot { it.categoryId == id },
-        )
+        d.itemsIn(id).fold(d) { data, item -> data.without(item.id) }
+            .copy(categories = d.categories.filterNot { it.id == id })
     }
 
     fun moveCategory(id: String, delta: Int) = update { d ->
@@ -102,7 +118,12 @@ object Repo {
         }
     }
 
-    fun deleteItem(id: String) = update { d -> d.copy(items = d.items.filterNot { it.id == id }) }
+    fun deleteItem(id: String) = update { it.without(id) }
+
+    private fun AppData.without(itemId: String) = copy(
+        items = items.filterNot { it.id == itemId },
+        done = done.mapValues { (_, ids) -> ids - itemId }.filterValues { it.isNotEmpty() },
+    )
 
     /** Moves an item up (-1) or down (+1) within its own category. */
     fun moveItem(id: String, delta: Int) = update { d ->

@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "DailyCheck"
+rootProject.name = "dailycheck-voss"
 include(":app")
